@@ -1,0 +1,934 @@
+---
+title: "muckrock"
+output: html_document
+date: "2026-01-30"
+---
+
+```{r setup, include=FALSE}
+# Data: July 1, 2016 onwards
+
+# Load required packages
+# Install: install.packages(c("tidyverse", "lubridate", "scales", "viridis"))
+
+library(tidyverse)
+library(lubridate)
+library(scales)
+library(viridis)
+
+#"Loading data"
+```
+
+```{r}
+# Read the CSV file
+raw_data <- read_csv(
+  "/Users/yellliza/Desktop/FOIA Research/MuckRock requests from 2010 to 12-02-2025.csv",
+  show_col_types = FALSE
+)
+
+# Keep only the first 24 columns (actual data columns)
+raw_data <- raw_data[, 1:24]
+
+# Explore structure
+cat("\n========== DATA STRUCTURE ==========\n")
+cat("Dimensions:", nrow(raw_data), "rows x", ncol(raw_data), "columns\n\n")
+
+cat("Column names:\n")
+print(names(raw_data))
+```
+
+```{r}
+  col_types = cols(
+    age = col_double(),
+    date = col_date(format = "%Y-%m-%d"),
+    id = col_character()
+  )
+
+cat("\nColumn types:\n")
+print(sapply(raw_data, class))
+```
+
+```{r}
+cat("\nFirst few rows:\n")
+print(head(raw_data))
+```
+# 2. FILTER DATA (Jan. 1, 2014 - Dec. 31, 2024
+```{r}
+
+# Convert Date Submitted to proper datetime
+raw_data <- raw_data %>%
+  mutate(`Date Submitted` = ymd_hms(`Date Submitted`))
+
+# Filter for Jan. 1, 2014 through Dec. 31, 2024
+start_date <- ymd("2014-01-01")
+end_date   <- ymd("2024-12-31")
+df <- raw_data %>%
+  filter(`Date Submitted` >= start_date,
+         `Date Submitted` <= end_date
+         )
+cat("Original records:", nrow(raw_data), "\n")
+cat("After filtering (Jan. 1, 2014 through Dec. 31, 2024):", nrow(df), "\n")
+cat("Records removed:", nrow(raw_data) - nrow(df), "\n")
+```
+
+#Create a variable for jurisdiction comparison
+``` {r}
+df_jurisdiction <- df %>%
+  mutate(
+    Status = str_trim(Status),
+    Status = ifelse(is.na(Status) | Status == "", "Unknown", Status)
+  )
+```
+
+
+``` {r}
+# Filter to federal FOIA requests
+df_federal <- df %>%
+  filter(`Jurisdiction Level` == "Federal")
+
+cat("Records after federal filter:", nrow(df_federal), "\n")
+df_nonfederal <- df %>%
+  filter(`Jurisdiction Level` %in% c("State", "Local"))
+
+cat("Non-federal records:", nrow(df_nonfederal), "\n")
+```
+
+# 3. CLEAN DATA
+```{r}
+
+cat("\n========== CLEANING DATA ==========\n")
+
+# Check missing values before cleaning
+cat("Missing values per column:\n")
+missing_before <- colSums(is.na(df_federal))
+print(missing_before[missing_before > 0])
+
+# Clean the data
+df_clean <- df_federal %>%
+  # Standardize Status values
+  mutate(
+    Status = str_trim(Status),
+    Status = case_when(
+      is.na(Status) | Status == "" ~ "Unknown",
+      TRUE ~ Status
+    )
+  ) %>%
+  # Clean Agency names
+  mutate(
+    Agency = str_trim(Agency),
+    Agency = ifelse(is.na(Agency) | Agency == "", "Unknown Agency", Agency)
+  ) %>%
+  # Clean Jurisdiction fields
+  mutate(
+    Jurisdiction = ifelse(is.na(Jurisdiction), "Unknown", Jurisdiction),
+    `Jurisdiction Level` = ifelse(is.na(`Jurisdiction Level`), "Unknown", `Jurisdiction Level`),
+    `Jurisdiction State` = ifelse(is.na(`Jurisdiction State`), "Unknown", `Jurisdiction State`)
+  ) %>%
+  # Convert Date columns
+  mutate(
+    `Date Due` = ymd(`Date Due`),
+    `Date Done` = ymd(`Date Done`)
+  ) %>%
+  # Create helpful date columns
+  mutate(
+    Year = year(`Date Submitted`),
+    Month = month(`Date Submitted`),
+    YearMonth = floor_date(`Date Submitted`, "month"),
+    Quarter = quarter(`Date Submitted`),
+    YearQuarter = paste0(Year, "-Q", Quarter)
+  ) %>%
+  # Clean Price column
+  mutate(
+    Price = as.numeric(Price)
+  )
+
+# Check missing values after cleaning
+cat("\nMissing values after cleaning:\n")
+missing_after <- colSums(is.na(df_clean))
+print(missing_after[missing_after > 0])
+
+cat("\nCleaned data dimensions:", nrow(df_clean), "rows x", ncol(df_clean), "columns\n")
+```
+
+
+# 4. ANALYZE REQUEST OUTCOMES
+``` {r}
+
+cat("\n========== REQUEST OUTCOMES ANALYSIS ==========\n")
+
+# Status distribution
+status_summary <- df_clean %>%
+  count(Status, name = "Count") %>%
+  arrange(desc(Count)) %>%
+  mutate(
+    Percentage = round(Count / sum(Count) * 100, 2),
+    Cumulative_Pct = round(cumsum(Percentage), 2)
+  )
+
+cat("\nStatus Distribution:\n")
+print(status_summary, n = 20)
+```
+```{r}
+#Categorize outcomes into broader categories
+df_clean <- df_clean %>%
+  mutate(
+    Outcome_Category = case_when(
+      Status %in% c("Completed", "Partially Completed") ~ "Successful",
+      Status %in% c("Rejected","No Responsive Documents") ~ "Unsuccessful",
+      Status %in% c("Awaiting Response", "Awaiting Acknowledgement",
+                    "Processing", "Awaiting Appeal") ~ "Pending",
+      Status %in% c("Fix Required", "Payment Required") ~ "Action Required",
+      Status %in% c("Withdrawn") ~ "Withdrawn",
+      TRUE ~ "Other"
+    )
+  )
+
+outcome_summary <- df_clean %>%
+  count(Outcome_Category, name = "Count") %>%
+  arrange(desc(Count)) %>%
+  mutate(Percentage = round(Count / sum(Count) * 100, 2))
+
+cat("\nOutcome Categories:\n")
+print(outcome_summary)
+```
+
+# 5. ANALYZE YEARS
+```{r}
+sum(is.na(df_clean$`Date Submitted`))
+range(df_clean$`Date Submitted`, na.rm = TRUE)
+table(df_clean$Year, useNA = "ifany")
+```
+```{r}
+cat("\n========== YEARLY SHARE OF SUCCESSFUL OUTCOMES (ALL CATEGORIES) ==========\n")
+
+yearly_success_share <- df_clean %>%
+  filter(Outcome_Category %in% c(
+    "Successful",
+    "Unsuccessful",
+    "Pending",
+    "Action Required",
+    "Withdrawn", 
+    "Other"
+  )) %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Requests = n(),
+    Successful_Count = sum(Outcome_Category == "Successful"),
+    Successful_Share = round(Successful_Count / Total_Requests * 100, 2),
+    .groups = "drop"
+  ) %>%
+  arrange(Year)
+
+print(yearly_success_share, n = 50)
+
+```
+
+``` {r}
+
+# Create Plot for Successful Outcomes
+ggplot(yearly_success_share, aes(x = Year, y = Successful_Share)) +
+  geom_line(linewidth = 1.2, color = "darkgreen") +
+  geom_point(size = 3, color = "darkgreen") +
+  geom_text(
+    aes(label = sprintf("%.1f%%", Successful_Share)),
+    vjust = -0.9,
+    size = 3
+  ) +
+  scale_y_continuous(
+    limits = c(0, 50),
+    breaks = seq(0, 100, 10),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_x_continuous(breaks = yearly_success_share$Year) +
+  labs(
+    title = "FOIA Request Success Rate by Year, 2016-2025",
+    subtitle = "Percentage of completed + partially completed",
+    x = NULL,
+    y = "Rate"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 14, face = "plain"),
+    plot.subtitle = element_text(size = 10),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+```
+```{r}
+
+cat("\n========== YEARLY SHARE OF UNSUCCESSFUL OUTCOMES (ALL CATEGORIES) ==========\n")
+
+yearly_failure_share <- df_clean %>%
+  filter(Outcome_Category %in% c(
+    "Successful",
+    "Unsuccessful",
+    "Pending",
+    "Action Required",
+    "Withdrawn", 
+    "Other"
+  )) %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Requests = n(),
+    Unsuccessful_Count = sum(Outcome_Category == "Unsuccessful"),
+    Unsuccessful_Share = round(Unsuccessful_Count / Total_Requests * 100, 2),
+    .groups = "drop"
+  ) %>%
+  arrange(Year)
+
+print(yearly_failure_share, n = 50)
+
+```
+
+``` {r}
+# Create Plot for Unsuccessful Outcomes
+ggplot(yearly_failure_share, aes(x = Year, y = Unsuccessful_Share)) +
+  geom_line(linewidth = 1.2, color = "darkred") +
+  geom_point(size = 3, color = "darkred") +
+  geom_text(
+    aes(label = sprintf("%.1f%%", Unsuccessful_Share)),
+    vjust = -0.9,
+    size = 3
+  ) +
+  scale_y_continuous(
+    limits = c(0, 50),
+    breaks = seq(0, 100, 10),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_x_continuous(breaks = yearly_failure_share$Year) +
+  labs(
+    title = "FOIA Request Failure Rate by Year, 2016-2025",
+    subtitle = "Percentage of rejected + no responsive documents",
+    x = NULL,
+    y = "Rate"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 14, face = "plain"),
+    plot.subtitle = element_text(size = 10),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+```
+
+```{r}
+
+
+# most/least "successful" years (highest/lowest success share)
+most_successful <- yearly_success_share %>% slice_max(Successful_Share, n = 1)
+least_successful <- yearly_success_share %>% slice_min(Successful_Share, n = 1)
+
+comparison_years <- yearly_success_share %>%
+  filter(Year < 2025)
+
+most_successful <- comparison_years %>% slice_max(Successful_Share, n = 1)
+least_successful <- comparison_years %>% slice_min(Successful_Share, n = 1)
+
+title_text <- sprintf(
+  "FOIA Request Success Rate by Year (2014–2024)\nMost successful: %d (%.1f%%), Least successful: %d (%.1f%%)",
+  most_successful$Year, most_successful$Successful_Share,
+  least_successful$Year, least_successful$Successful_Share
+)
+
+# Bar chart
+ggplot(yearly_success_share, aes(x = factor(Year), y = Successful_Share, fill = Successful_Share)) +
+  geom_col(width = 0.85) +
+  geom_text(
+    aes(label = sprintf("%.1f", Successful_Share)),
+    vjust = -0.5,
+    size = 3
+  ) +
+  scale_fill_viridis(option = "viridis", direction = -1, guide = "none") +
+  scale_y_continuous(
+    limits = c(0, max(yearly_success_share$Successful_Share, na.rm = TRUE) + 10),
+    breaks = seq(0, 100, 10)
+  ) +
+  labs(
+  title = title_text,
+  x = NULL,
+  y = "Rate"
+)
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 14, face = "plain"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.major = element_line(linewidth = 0.8),
+    panel.grid.minor = element_line(linewidth = 0.4)
+  )
+
+```
+```{r}
+# ============================================================
+# YEARLY SUCCESS, FULL COMPLETION, AND PARTIAL COMPLETION RATES
+# 2014-2024
+# ============================================================
+
+yearly_completion <- df_clean %>%
+  filter(Year >= 2014, Year <= 2024) %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Requests = n(),
+    
+    Fully_Completed_Count = sum(Status == "Completed", na.rm = TRUE),
+    Partially_Completed_Count = sum(Status == "Partially Completed", na.rm = TRUE),
+    
+    Successful_Count = Fully_Completed_Count + Partially_Completed_Count,
+    
+    Fully_Completed_Rate = Fully_Completed_Count / Total_Requests * 100,
+    Partially_Completed_Rate = Partially_Completed_Count / Total_Requests * 100,
+    Successful_Rate = Successful_Count / Total_Requests * 100,
+    
+    .groups = "drop"
+  ) %>%
+  arrange(Year)
+
+print(yearly_completion)
+```
+
+```{r}
+# ============================================================
+# FOIA OUTCOMES BY YEAR, 2014-2024
+# Chart 1: Fully Completed vs. Partially Completed
+# Chart 2: Successful vs. Unsuccessful
+#
+# Successful = Completed + Partially Completed
+# Unsuccessful = Rejected + No Responsive Documents
+# Rates are calculated as percentages of ALL requests that year.
+# Therefore Successful + Unsuccessful do not necessarily equal 100%.
+# ============================================================
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+
+# ------------------------------------------------------------
+# CALCULATE YEARLY COUNTS AND RATES
+# ------------------------------------------------------------
+
+yearly_outcomes <- df_clean %>%
+  filter(Year >= 2014, Year <= 2024) %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Requests = n(),
+
+    Fully_Completed_Count =
+      sum(Status == "Completed", na.rm = TRUE),
+
+    Partially_Completed_Count =
+      sum(Status == "Partially Completed", na.rm = TRUE),
+
+    Rejected_Count =
+      sum(Status == "Rejected", na.rm = TRUE),
+
+    No_Responsive_Documents_Count =
+      sum(Status == "No Responsive Documents", na.rm = TRUE),
+
+    .groups = "drop"
+  ) %>%
+
+  mutate(
+    Successful_Count =
+      Fully_Completed_Count + Partially_Completed_Count,
+
+    Unsuccessful_Count =
+      Rejected_Count + No_Responsive_Documents_Count,
+
+    Fully_Completed_Rate =
+      Fully_Completed_Count / Total_Requests * 100,
+
+    Partially_Completed_Rate =
+      Partially_Completed_Count / Total_Requests * 100,
+
+    Successful_Rate =
+      Successful_Count / Total_Requests * 100,
+
+    Unsuccessful_Rate =
+      Unsuccessful_Count / Total_Requests * 100
+  )
+
+# View numbers
+print(yearly_outcomes)
+
+
+# ============================================================
+# CHART 1
+# FULLY COMPLETED VS. PARTIALLY COMPLETED
+# ============================================================
+
+completion_chart_data <- yearly_outcomes %>%
+  select(
+    Year,
+    `Fully Completed` = Fully_Completed_Rate,
+    `Partially Completed` = Partially_Completed_Rate
+  ) %>%
+  pivot_longer(
+    cols = -Year,
+    names_to = "Outcome",
+    values_to = "Rate"
+  ) %>%
+  mutate(
+    Outcome = factor(
+      Outcome,
+      levels = c(
+        "Fully Completed",
+        "Partially Completed"
+      )
+    )
+  )
+
+
+completion_chart <- ggplot(
+  completion_chart_data,
+  aes(
+    x = factor(Year),
+    y = Rate,
+    fill = Outcome
+  )
+) +
+
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+
+  geom_text(
+    aes(label = sprintf("%.1f%%", Rate)),
+    position = position_dodge(width = 0.8),
+    vjust = -0.35,
+    size = 3
+  ) +
+
+  scale_y_continuous(
+    labels = percent_format(scale = 1),
+    expand = expansion(mult = c(0, 0.10))
+  ) +
+
+  labs(
+    title = "Full and Partial FOIA Request Completion by Year (2014-2024)",
+    x = NULL,
+    y = "Rate",
+    fill = NULL
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(
+      size = 14,
+      face = "bold"
+    ),
+    axis.text.x = element_text(
+      size = 10
+    ),
+    axis.text.y = element_text(
+      size = 10
+    ),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+
+print(completion_chart)
+
+
+# ============================================================
+# CHART 2
+# SUCCESSFUL VS. UNSUCCESSFUL
+# ============================================================
+
+success_chart_data <- yearly_outcomes %>%
+  select(
+    Year,
+    Successful = Successful_Rate,
+    Unsuccessful = Unsuccessful_Rate
+  ) %>%
+  pivot_longer(
+    cols = -Year,
+    names_to = "Outcome",
+    values_to = "Rate"
+  ) %>%
+  mutate(
+    Outcome = factor(
+      Outcome,
+      levels = c(
+        "Successful",
+        "Unsuccessful"
+      )
+    )
+  )
+
+
+success_chart <- ggplot(
+  success_chart_data,
+  aes(
+    x = factor(Year),
+    y = Rate,
+    fill = Outcome
+  )
+) +
+
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+
+  geom_text(
+    aes(label = sprintf("%.1f%%", Rate)),
+    position = position_dodge(width = 0.8),
+    vjust = -0.35,
+    size = 3
+  ) +
+
+  scale_y_continuous(
+    labels = percent_format(scale = 1),
+    expand = expansion(mult = c(0, 0.10))
+  ) +
+
+  labs(
+    title = "FOIA Request Success and Failure Rates by Year (2014-2024)",
+    subtitle = "Successful = completed or partially completed; Unsuccessful = rejected or no responsive documents",
+    x = NULL,
+    y = "Rate",
+    fill = NULL
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(
+      size = 14,
+      face = "bold"
+    ),
+    plot.subtitle = element_text(
+      size = 10
+    ),
+    axis.text.x = element_text(
+      size = 10
+    ),
+    axis.text.y = element_text(
+      size = 10
+    ),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+
+print(success_chart)
+```
+
+``` {r}
+yearly_outcomes <- df_clean %>%
+  filter(Outcome_Category %in% c(
+    "Successful",
+    "Unsuccessful",
+    "Pending",
+    "Action Required",
+    "Withdrawn",
+    "Other"
+  )) %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Requests = n(),
+    Successful_Share = sum(Outcome_Category == "Successful") / Total_Requests * 100,
+    Unsuccessful_Share = sum(Outcome_Category == "Unsuccessful") / Total_Requests * 100,
+    .groups = "drop"
+  ) %>%
+  arrange(Year)
+plot_data <- yearly_outcomes %>%
+  pivot_longer(
+    cols = c(Successful_Share, Unsuccessful_Share),
+    names_to = "Outcome",
+    values_to = "Share"
+  ) %>%
+  mutate(
+    Outcome = recode(
+      Outcome,
+      Successful_Share = "Successful",
+      Unsuccessful_Share = "Unsuccessful"
+    )
+  )
+# Create a plot
+ggplot(plot_data, aes(x = Year, y = Share, color = Outcome)) +
+  geom_line(linewidth = 1.3) +
+  geom_point(size = 3) +
+  geom_text(
+  aes(
+    label = sprintf("%.1f%%", Share),
+    vjust = ifelse(Outcome == "Successful", 1.6, -0.8)
+  ),
+  size = 3
+)+
+  
+  scale_color_manual(
+    values = c(
+      "Successful" = "#013220",   # green
+      "Unsuccessful" = "#D00000"  # red
+    )
+  ) +
+  scale_y_continuous(
+    limits = c(0, 45),
+    breaks = seq(0, 50, 10),
+    labels = percent_format(scale = 1)
+  ) +
+  scale_x_continuous(breaks = yearly_outcomes$Year) +
+  labs(
+    title = "FOIA Success and Failure Rates by Year (2016–2025)",
+    subtitle = "Shares calculated among all observed outcome categories",
+    x = NULL,
+    y = "Rate"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.title = element_blank(),
+    legend.position = "bottom",
+    plot.title = element_text(size = 14),
+    plot.subtitle = element_text(size = 10),
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    panel.grid.major = element_line(linewidth = 0.8),
+    panel.grid.minor = element_line(linewidth = 0.4)
+  )
+
+```
+
+```{r}
+# ============================================================
+# RQ2: NO RESPONSIVE DOCUMENTS BY YEAR, 2014-2024
+# Percentage of all requests in each year
+# ============================================================
+
+library(dplyr)
+library(ggplot2)
+library(scales)
+
+# ------------------------------------------------------------
+# CALCULATE YEARLY "NO RESPONSIVE DOCUMENTS" RATE
+# ------------------------------------------------------------
+
+no_records_by_year <- df_clean %>%
+  filter(Year >= 2014, Year <= 2024) %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Requests = n(),
+    
+    No_Responsive_Documents =
+      sum(Status == "No Responsive Documents", na.rm = TRUE),
+    
+    .groups = "drop"
+  ) %>%
+  mutate(
+    No_Records_Rate =
+      No_Responsive_Documents / Total_Requests * 100
+  )
+
+# View exact counts and percentages
+print(no_records_by_year)
+
+
+# ============================================================
+# BAR CHART
+# ============================================================
+
+no_records_chart <- ggplot(
+  no_records_by_year,
+  aes(
+    x = factor(Year),
+    y = No_Records_Rate
+  )
+) +
+  
+  geom_col(
+    width = 0.7
+  ) +
+  
+  geom_text(
+    aes(
+      label = sprintf("%.1f%%", No_Records_Rate)
+    ),
+    vjust = -0.35,
+    size = 3.5
+  ) +
+  
+  scale_y_continuous(
+    labels = percent_format(scale = 1),
+    expand = expansion(mult = c(0, 0.10))
+  ) +
+  
+  labs(
+    title = "FOI Requests Resulting in No Responsive Documents, 2014-2024",
+    x = NULL,
+    y = "Percentage of Requests"
+  ) +
+  
+  theme_minimal() +
+  
+  theme(
+    plot.title = element_text(
+      size = 14,
+      face = "bold"
+    ),
+    axis.text.x = element_text(
+      size = 10
+    ),
+    axis.text.y = element_text(
+      size = 10
+    ),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+print(no_records_chart)
+```
+
+#6 ANALYZE AGENCIES
+
+```{r}
+cat("\n========== AGENCY ANALYSIS ==========\n")
+
+# Most frequent agencies
+top_agencies <- df_clean %>%
+  count(Agency, name = "Total_Requests") %>%
+  arrange(desc(Total_Requests)) %>%
+  head(25)
+
+cat("\nTop 25 Most Requested Agencies:\n")
+print(top_agencies)
+```
+```{r}
+# Agency success rates (for agencies with at least 10 requests)
+agency_success <- df_clean %>%
+  group_by(Agency) %>%
+  summarise(
+    Total_Requests = n(),
+    Completed = sum(Status == "Completed"),
+    Partially_Completed = sum(Status == "Partially Completed"),
+    Rejected = sum(Status == "Rejected"),
+    No_Docs = sum(Status == "No Responsive Documents"),
+    Success_Rate = round((Completed + Partially_Completed) / Total_Requests * 100, 2),
+    .groups = "drop"
+  ) %>%
+  filter(Total_Requests >= 10) %>%
+  arrange(desc(Total_Requests))
+
+cat("\nAgency Success Rates (min 10 requests):\n")
+print(head(agency_success, 25))
+```
+``` {r}
+# Plot: Agency Success Rates (Top 20 by volume)
+ agency_success %>%
+  head(25) %>%
+  ggplot(aes(x = reorder(Agency, Success_Rate), y = Success_Rate,
+             fill = Success_Rate)) +
+  geom_col() +
+  geom_text(aes(label = paste0(Success_Rate, "%")), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_fill_gradient2(low = "red", mid = "yellow", high = "green",
+                       midpoint = 50, guide = "none") +
+  scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "FOIA Request Success Rate by Agency",
+    subtitle = "Top 25 agencies by request volume (min 10 requests)",
+    x = NULL,
+    y = "Success Rate (completed + partially completed) (%)"
+  )
+```
+
+# 7 Analyze most frequent topics
+``` {r}
+
+cat("\n========== TOPICS ANALYSIS (Tags) ==========\n")
+
+# Extract and analyze tags
+tags_data <- df_clean %>%
+  filter(!is.na(Tags) & Tags != "") %>%
+  mutate(Tag_List = str_split(Tags, ",")) %>%
+  unnest(Tag_List) %>%
+  mutate(Tag = str_trim(Tag_List)) %>%
+  filter(Tag != "")
+
+# Most common tags
+top_tags <- tags_data %>%
+  count(Tag, name = "Count") %>%
+  arrange(desc(Count)) %>%
+  head(30)
+
+cat("\nTop 30 Tags:\n")
+print(top_tags)
+
+# Tags by year
+tags_by_year <- tags_data %>%
+  count(Year, Tag) %>%
+  group_by(Year) %>%
+  slice_max(n, n = 5) %>%
+  arrange(Year, desc(n))
+
+cat("\nTop 5 Tags by Year:\n")
+print(tags_by_year, n = 50)
+
+```
+
+```{r}
+#Top 20 Tags
+ ggplot(top_tags %>% head(20),
+             aes(x = reorder(Tag, Count), y = Count)) +
+  geom_col(fill = "purple4") +
+  geom_text(aes(label = comma(Count)), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "Top 20 Request Tags/Topics",
+    subtitle = "Most frequently used tags on FOIA requests",
+    x = NULL,
+    y = "Number of Requests"
+  )
+```
+
+
+
+``` {r}
+# Analysis by jurisdiction level
+jurisdiction_analysis <- df_jurisdiction %>%
+  group_by(`Jurisdiction Level`) %>%
+  summarise(
+    Total_Requests = n(),
+    Completed = sum(Status == "Completed", na.rm = TRUE),
+    Partially_Completed = sum(Status == "Partially Completed", na.rm = TRUE),
+    Rejected = sum(Status == "Rejected", na.rm = TRUE),
+    Success_Rate = round(
+      sum(Status %in% c("Completed", "Partially Completed"), na.rm = TRUE) /
+        n() * 100,
+      2
+    ),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    `Jurisdiction Level` = factor(
+      `Jurisdiction Level`,
+      levels = c("Federal", "State", "Local")
+    )
+  )
+print(jurisdiction_analysis)
+```
+
+
+``` {r}
+ggplot(jurisdiction_analysis,
+             aes(
+    x = `Jurisdiction Level`,
+    y = Success_Rate,
+    fill = `Jurisdiction Level`
+  )
+) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = paste0(Success_Rate, "%")),
+            vjust = -0.2, size = 3.5) +
+  scale_fill_brewer(palette = "Set1") +
+  scale_y_continuous(labels = scales::percent_format(scale = 1), expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "FOIA and Public Information Requests by Jurisdiction Level in 2014-2024",
+    subtitle = "Federal, State, and Local governments",
+    x = NULL,
+    y = "Success Rate"
+  )
+```
